@@ -44,4 +44,10 @@
     <string name="imp_done">"Données importées : %1$d fichiers, %2$.1f Go."</string>
     <string name="touch_high">"HAUT"</string>
     <string name="touch_lock">"CIBLE"</string>
+    <string name="app_subtitle_lazy">"Assassin\'s Creed (PC) · Android · Lazy JIT"</string>
+    <string name="btn_clear_jit">"VIDER LE CACHE JIT"</string>
+    <string name="btn_clear_jit_size">"VIDER LE CACHE JIT (%1$s)"</string>
+    <string name="btn_copy_log">"COPIER LE JOURNAL (100 LIGNES)"</string>
+    <string name="jit_cleared">"Cache JIT vidé (%1$d fichier(s) supprimé(s))."</string>
+    <string name="log_copied">"100 dernières lignes copiées dans le presse-papiers."</string>
 </resources>

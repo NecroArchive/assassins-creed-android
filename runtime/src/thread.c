@@ -261,6 +261,9 @@ static void watchdog_start(void) {
 }
 
 void ac_game_register(void);
+#ifdef AC_LAZY_JIT
+#include "ac_jit.h"
+#endif
 int tm_run(const char *exe_path) {
     if (tm_mem_init() != 0) return 90;
     tm_shims_register_all();
@@ -269,7 +272,23 @@ int tm_run(const char *exe_path) {
     tm_machine_lock();
     tm_thread_attach_main(16u << 20);
     watchdog_start();
+#ifdef AC_LAZY_JIT
+    {
+        char cdir[1100];
+        const char *env_cdir = getenv("AC_JIT_CACHE_DIR");
+        if (env_cdir && *env_cdir) snprintf(cdir, sizeof cdir, "%s", env_cdir);
+        else snprintf(cdir, sizeof cdir, "%s/jit-cache", g_user_dir);
+        uint32_t eh_vas[256];
+        uint32_t eh_n = tm_eh_fill_vas(eh_vas, 256);
+        ac_jit_init(cdir, g_image.image_base, (const uint8_t *)G2H(g_image.image_base),
+                    g_image.size_of_image, eh_vas, eh_n);
+        uint64_t comp = 0, cached = 0;
+        ac_jit_stats(&comp, &cached);
+        tm_status("Image mapped (Lazy JIT, %llu cached functions)", (unsigned long long)cached);
+    }
+#else
     tm_status("Image mapped, %u lifted functions available", recomp_dispatch_count);
+#endif
     tm_parallel_register();   /* functions that run outside the machine lock */
     ac_game_register();       /* Assassin's Creed specifics (ac_game.c) */
     tm_load_lifted_modules(); /* bundled DLLs recompiled as extra modules */

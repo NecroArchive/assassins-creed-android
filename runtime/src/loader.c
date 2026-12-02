@@ -5,6 +5,9 @@
  */
 #define _GNU_SOURCE
 #include "tmrt.h"
+#ifdef AC_LAZY_JIT
+#include "ac_jit.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,6 +186,32 @@ uintptr_t tm_lookup_import_tagged(uint32_t va) {
     return 0;
 }
 
+#ifdef AC_LAZY_JIT
+int tm_lookup_import_jit(uint32_t va, tm_shim_fn *out_shim, uint32_t *out_export_va) {
+    if (va >= g_image.iat_lo && va < g_image.iat_hi) va = rd32(va);
+    if (va >= TM_SHIM_BASE && va < TM_SHIM_BASE + g_nshims * TM_SHIM_STRIDE && (va - TM_SHIM_BASE) % TM_SHIM_STRIDE == 0) {
+        shim_rec *r = &g_shims[(va - TM_SHIM_BASE) / TM_SHIM_STRIDE];
+        if (r->lifted) {
+            if (tm_log_level >= TM_LOG_TRACE) tm_log(TM_LOG_TRACE, "-> %s from %08X", r->key, g_cur_func);
+            *out_shim = NULL;
+            *out_export_va = (uint32_t)((uintptr_t)r->lifted >> 1);
+            return 2;
+        }
+        if (r->fn) {
+            if (tm_log_level >= TM_LOG_TRACE) tm_log(TM_LOG_TRACE, "-> %s from %08X", r->key, g_cur_func);
+            *out_shim = r->fn;
+            *out_export_va = 0;
+            return 1;
+        }
+        t_missing_va = va;
+        *out_shim = missing_import;
+        *out_export_va = 0;
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 #ifndef RECOMP_REG_ABI
 recomp_func_t recomp_lookup_import(uint32_t va) {
     uintptr_t t = tm_lookup_import_tagged(va);
@@ -348,6 +377,9 @@ static uint32_t load_module(const tm_lifted_module *m) {
     }
     int missing = 0;
     int bound = bind_imports_at(base, NULL, NULL, &missing);
+#ifdef AC_LAZY_JIT
+    ac_jit_add_image(base, (const uint8_t *)G2H(base), size);
+#endif
     /* exports of the DLL = the lifted functions behind the main image's imports */
     int nexp = 0, nmiss = 0;
     if (exp_rva) {
@@ -356,11 +388,17 @@ static uint32_t load_module(const tm_lifted_module *m) {
         for (uint32_t i = 0; i < nnames; i++) {
             const char *nm = (const char *)G2H(base + rd32(names + 4 * i));
             uint32_t fva = base + rd32(funcs + 4u * rd16(ords + 2 * i));
+#ifdef AC_LAZY_JIT
+            /* Encode guest VA with bit 0 = 0 so ac_jit_try_host jumps directly into JIT code. */
+            tm_register_lifted_export(m->dll, nm, (recomp_func_t)((uintptr_t)fva << 1));
+            nexp++;
+#else
             recomp_func_t fn = recomp_lookup(fva);
             if (!fn) { nmiss++; TM_WARN("lifted module %s: export %s at %08X was not lifted", m->dll, nm, fva); continue; }
             fn = tm_parallel_wrap_export(m->dll, nm, fn);     /* a few exports run outside the machine lock */
             tm_register_lifted_export(m->dll, nm, fn);
             nexp++;
+#endif
         }
     }
     TM_INFO("lifted module %s at %08X (%u relocations, %d imports bound, %d missing, %d exports, %d not lifted)",
@@ -370,7 +408,9 @@ static uint32_t load_module(const tm_lifted_module *m) {
 
 void tm_load_lifted_modules(void) {
     for (const tm_lifted_module *m = tm_lifted_modules; m->dll; m++) {
+#ifndef AC_LAZY_JIT
         if (!m->count || !m->table) continue;          /* not linked into this build */
+#endif
         uint32_t entry = load_module(m);
         if (entry == 0xFFFFFFFFu || !entry) continue;
         /* DllMain(hinst, DLL_PROCESS_ATTACH, NULL): the DLL's own CRT start-up */

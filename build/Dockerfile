@@ -2,9 +2,13 @@
 FROM debian:bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip git ca-certificates curl unzip xz-utils make perl file \
-      openjdk-17-jdk-headless glslang-tools spirv-tools \
+      openjdk-17-jdk-headless glslang-tools spirv-tools gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 RUN pip3 install --no-cache-dir --break-system-packages capstone==5.0.9 pefile==2024.8.26
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH="/opt/cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal \
+ && rustup target add aarch64-linux-android \
+ && chmod -R a+rwX /opt/rustup /opt/cargo
 ENV ANDROID_SDK=/sdk ANDROID_HOME=/sdk
 RUN mkdir -p /sdk/cmdline-tools && cd /tmp \
  && curl -fsSLo tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \

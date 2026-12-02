@@ -63,6 +63,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     static native void nativeSetMaxFps(int fps);
     static native void nativeSetEnv(String key, String value);
     static native void nativePause(boolean paused);
+    static native boolean nativeIsLazyJit();
+    static native long[] nativeJitStats();
+    static native int nativeClearJitCache(String dir);
 
     private TextView status, log;
     private SurfaceView gameView;
@@ -226,6 +229,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 touchPad.refreshLabels();
                 launcher.refreshTexts();
                 refreshLauncher();
+            }
+            @Override public void clearJitCache() {
+                File dir = new File(userDir(), "jit-cache");
+                int n = nativeClearJitCache(dir.getAbsolutePath());
+                launcher.setStatusNotice(S.f(R.string.jit_cleared, n));
+            }
+            @Override public String jitCacheInfo() {
+                File dir = new File(userDir(), "jit-cache");
+                long bytes = dir.isDirectory() ? dirSize(dir) : 0;
+                return bytes > 0 ? String.format(java.util.Locale.US, "%.1f MB", bytes / 1e6) : "";
+            }
+            @Override public void copyLog() {
+                String tail = readLogTail100(new File(userDir(), "acrecomp.log"));
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("ACRecomp log", tail));
+                launcher.setStatusNotice(S.t(R.string.log_copied));
             }
             @Override public void quit() { finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }
         });
@@ -518,6 +537,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ui.postDelayed(() -> {
             if (started) {
                 String s = nativeStatus();
+                if (nativeIsLazyJit() && nativePresentCount() == 0) {
+                    long[] st = nativeJitStats();
+                    if (st != null && st.length == 2 && (st[0] > 0 || st[1] > 0)) {
+                        String jitLine = String.format(java.util.Locale.US, "Lazy JIT: %,d compiled · %,d cached", st[0], st[1]);
+                        s = (s != null && !s.isEmpty()) ? (s + "\n" + jitLine) : jitLine;
+                    }
+                }
                 if (s != null && !s.isEmpty()) status.setText(s);
                 boolean stopped = s != null && (s.startsWith("Stopped") || s.startsWith("signal") || s.startsWith("Guest entry returned"));
                 boolean show = overlayPinned || stopped || nativePresentCount() == 0;
@@ -526,6 +552,26 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             poll();
         }, 300);
+    }
+
+    /** OOM-safe reader for the last 100 lines of acrecomp.log (at most 32 KiB). */
+    static String readLogTail100(File f) {
+        if (!f.isFile()) return "(no log yet)";
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            int cap = (int) Math.min(len, 32768L);
+            raf.seek(len - cap);
+            byte[] buf = new byte[cap];
+            raf.readFully(buf);
+            String text = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
+            String[] lines = text.split("\n");
+            int start = Math.max(0, lines.length - 100);
+            StringBuilder sb = new StringBuilder();
+            for (int i = start; i < lines.length; i++) sb.append(lines[i]).append('\n');
+            return sb.toString();
+        } catch (Exception e) {
+            return "Log read error: " + e.getMessage();
+        }
     }
 
     // ---- input: gamepad -> XInput controller 0, keyboard -> Windows keys ----------

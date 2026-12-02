@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_subtitle">"Assassin\'s Creed (PC) · Android · statische Rekompilierung"</string>
+    <string name="app_subtitle_lazy">"Assassin\'s Creed (PC) · Android · Lazy JIT"</string>
+    <string name="btn_clear_jit">"JIT-CACHE LEEREN"</string>
+    <string name="btn_clear_jit_size">"JIT-CACHE LEEREN (%1$s)"</string>
+    <string name="btn_copy_log">"PROTOKOLL KOPIEREN (100 ZEILEN)"</string>
+    <string name="jit_cleared">"JIT-Cache geleert (%1$d Datei(en) entfernt)."</string>
+    <string name="log_copied">"Letzte 100 Protokollzeilen in die Zwischenablage kopiert."</string>
     <string name="version">"Version %1$s"</string>
     <string name="status_ready">"Spieldaten bereit"</string>
     <string name="status_none">"Keine Spieldaten"</string>

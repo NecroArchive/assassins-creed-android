@@ -4,6 +4,9 @@
  * the DXVK window-system glue and forwards gamepad/keyboard input. */
 #define _GNU_SOURCE
 #include "tmrt.h"
+#ifdef AC_LAZY_JIT
+#include "ac_jit.h"
+#endif
 #include <jni.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -223,4 +226,40 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeSetEnv(JNIEnv *e
     setenv(ks, vs, 1);
     __android_log_print(ANDROID_LOG_INFO, "ACRecomp", "env %s=%s", ks, vs);
     (*env)->ReleaseStringUTFChars(env, k, ks); (*env)->ReleaseStringUTFChars(env, v, vs);
+}
+
+JNIEXPORT jboolean JNICALL Java_ch_plum_acrecomp_MainActivity_nativeIsLazyJit(JNIEnv *env, jclass c) {
+    (void)env; (void)c;
+#ifdef AC_LAZY_JIT
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jlongArray JNICALL Java_ch_plum_acrecomp_MainActivity_nativeJitStats(JNIEnv *env, jclass c) {
+    (void)c;
+    jlong vals[2] = { 0, 0 };
+#ifdef AC_LAZY_JIT
+    uint64_t comp = 0, cached = 0;
+    ac_jit_stats(&comp, &cached);
+    vals[0] = (jlong)comp;
+    vals[1] = (jlong)cached;
+#endif
+    jlongArray arr = (*env)->NewLongArray(env, 2);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 2, vals);
+    return arr;
+}
+
+JNIEXPORT jint JNICALL Java_ch_plum_acrecomp_MainActivity_nativeClearJitCache(JNIEnv *env, jclass c, jstring dir) {
+    (void)c;
+#ifdef AC_LAZY_JIT
+    const char *ds = (*env)->GetStringUTFChars(env, dir, NULL);
+    int n = ac_jit_clear_cache(ds);
+    (*env)->ReleaseStringUTFChars(env, dir, ds);
+    return (jint)n;
+#else
+    (void)env; (void)dir;
+    return 0;
+#endif
 }

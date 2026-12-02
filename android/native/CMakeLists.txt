@@ -5,14 +5,20 @@ cmake_minimum_required(VERSION 3.22)
 project(acrecomp C CXX)
 set(AC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(PCRECOMP ${AC_ROOT}/third_party/pcrecomp)
+option(AC_LAZY_JIT "Build clean-room Lazy JIT arm64 library (zero generated C)" OFF)
+set(AC_JIT_LIB "" CACHE FILEPATH "path to arm64 libacjit.a when AC_LAZY_JIT=ON")
 set(GEN_DIR "" CACHE PATH "generated recomp_*.c")
 set(DXVK_SOURCE ${AC_ROOT}/work/dxvk9-source CACHE PATH "prepared DXVK")
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${AC_ROOT}/runtime/src/*.c)
 # RECOMP_CPU_STRUCT + RECOMP_CPU_TLS_SLOT=2: the guest machine state is one object per
 # thread, found through bionic's TLS_SLOT_APP (free for apps since Android 10).
-# RECOMP_FIXED_BASE: keep _cpu in x28 and _mb in x27 across lifted calls (-ffixed-x27 -ffixed-x28).
-# RECOMP_REG_ABI: pass all 8 x86 GPRs in w0..w7 and return them in v0,v1 HVA (no _cpu sync on calls/rets).
-set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH RECOMP_FIXED_BASE RECOMP_REG_ABI)
+# In AOT mode: RECOMP_FIXED_BASE + RECOMP_REG_ABI keep _cpu/_mb in x28/x27 and pass 8 GPRs in w0..w7.
+# In Lazy JIT mode: AC_LAZY_JIT compiles zero generated C and links the clean-room Rust Cranelift JIT.
+if(AC_LAZY_JIT)
+  set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH AC_LAZY_JIT)
+else()
+  set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH RECOMP_FIXED_BASE RECOMP_REG_ABI)
+endif()
 
 # Strip NDK's default Cortex-A53 erratum 843419 linker workaround (inserts branch veneers across
 # the large lifted .text and hurts I-cache/ITLB on modern ARMv8.1+ SoCs).
@@ -31,6 +37,15 @@ target_compile_definitions(ac_d3d9 PRIVATE ${COMMON_DEFS})
 target_compile_options(ac_d3d9 PRIVATE -O3 -march=armv8.1-a -fno-stack-protector -flto=thin -g -w -fno-strict-aliasing -fsigned-char)
 set_property(TARGET ac_d3d9 PROPERTY POSITION_INDEPENDENT_CODE ON)
 
+if(AC_LAZY_JIT)
+  add_library(acrecomp SHARED ${CMAKE_CURRENT_SOURCE_DIR}/jni_main.c ${RT_SOURCES})
+  target_include_directories(acrecomp PRIVATE ${AC_ROOT}/runtime/include ${PCRECOMP}/runtime/recomp32)
+  target_compile_definitions(acrecomp PRIVATE ${COMMON_DEFS})
+  target_compile_options(acrecomp PRIVATE -O2 -march=armv8.1-a -fno-stack-protector -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
+  target_link_libraries(acrecomp PRIVATE ${AC_JIT_LIB} ac_d3d9 ac_dxvk9 vulkan aaudio log android m)
+  target_link_options(acrecomp PRIVATE "-Wl,-z,max-page-size=16384")
+  set_target_properties(acrecomp PROPERTIES LINKER_LANGUAGE CXX)
+else()
 file(GLOB GEN_SOURCES CONFIGURE_DEPENDS ${GEN_DIR}/recomp_*.c ${GEN_DIR}/extra/extra_recomp_*.c ${GEN_DIR}/bk/bk_recomp_*.c)
 set(GUEST_COLD_OPT "-O0" CACHE STRING "optimisation for the huge cold generated files")
 set(COLD_SOURCES "")
@@ -91,3 +106,4 @@ if(EXISTS ${AC_ROOT}/config/hot_order.txt)
   target_link_options(acrecomp PRIVATE "-Wl,--symbol-ordering-file=${AC_ROOT}/config/hot_order.txt" "-Wl,--no-warn-symbol-ordering")
 endif()
 set_target_properties(acrecomp PROPERTIES LINKER_LANGUAGE CXX)
+endif()

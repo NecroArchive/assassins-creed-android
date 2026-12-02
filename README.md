@@ -1,21 +1,50 @@
-# Assassin's Creed (PC) – Android port (build it yourself)
+# Assassin's Creed (PC) – Android port (Lazy JIT & Static Recompilation)
 
 The PC version of **Assassin's Creed: Director's Cut** as a native Android app (arm64), playable
-offline. The port is a **static recompilation**: the x86 code of `AssassinsCreed_Dx9.exe` (and the
-bundled `binkw32.dll` video decoder) is translated ahead of time to C and compiled natively for
-ARM64 with the Android NDK. A Win32 runtime written for this project replaces
-kernel32/user32/Winsock/DirectInput/XInput/DirectSound, Direct3D 9 runs on Vulkan through DXVK, and
-audio goes through AAudio. No emulator, no Wine, no Box64.
+offline. Available in **two editions**:
 
-**There is no prebuilt APK here and nothing from the game.** You build the APK yourself from
-**your own** GOG copy: the build translates your EXE and `binkw32.dll` on your machine. This
-repository only holds tools, the runtime, lifter patches and address-only function catalogs (no
-game code). The app later imports the game data (`DataPC*.forge`, `Resources/`, `Videos/`) from
-your copy on the device. The APK you build contains code recompiled from your EXE, so it is for
-you, not for sharing. *Assassin's Creed* is a trademark of Ubisoft; this project is not affiliated
-with or endorsed by Ubisoft or GOG.
+- **Lazy JIT Edition (`--lazy`) — Direct APK Download**: **Ready to download from
+  [GitHub Releases](https://github.com/zwaetschge/assassins-creed-android/releases)** (~4 MB, 100%
+  clean-room, zero game bytes, no PC or Docker build needed). Install on your ARM64 Android device,
+  import your legally owned GOG copy in the in-app launcher, and play — x86 code from
+  `AssassinsCreed_Dx9.exe` and `binkw32.dll` compiles lazily on-device via a clean-room Rust
+  `iced-x86` + Cranelift ARM64 JIT (with native 128-bit NEON SIMD) into an ASLR-safe persistent
+  disk cache.
+- **Expert AOT Edition (build it yourself)**: Full ahead-of-time x86 → C → Clang `-O2`/`-O1`
+  static recompilation of all 151,315 functions of `AssassinsCreed_Dx9.exe` + `binkw32.dll` on your
+  PC for peak frame pacing. **Never share Expert AOT APKs**, as they contain code derived from your
+  EXE.
+
+Both editions share the exact same custom Win32 runtime (`kernel32`/`user32`/Winsock/DirectInput/
+XInput/DirectSound), Direct3D 9 → DXVK-Native → Vulkan renderer, and AAudio output. No emulator,
+no Wine, no Box64.
+
+> [!IMPORTANT]
+> **Legal / Bring Your Own Game (BYOG)**
+> This repository and the Lazy JIT Release APK contain **zero copyrighted game files, Ubisoft
+> assets, or recompiled game code**. You must supply your own legally purchased PC copy of
+> **Assassin's Creed: Director's Cut (GOG 1.02)** (`DataPC*.forge`, `Resources/`, `Videos/`,
+> `AssassinsCreed_Dx9.exe`, `binkw32.dll`). *Assassin's Creed* is a trademark of Ubisoft; this
+> project is not affiliated with or endorsed by Ubisoft or GOG.
 
 *Deutsche Version: [README.de.md](README.de.md)*
+
+## Quick Start (No PC Needed): Direct Lazy JIT APK
+
+1. Download **`AssassinsCreed-Android-0.5.0-lazy.apk`** (~4 MB) from
+   **[GitHub Releases](https://github.com/zwaetschge/assassins-creed-android/releases/latest)** and
+   install it on your ARM64 Android device (allow installs from unknown sources, or `adb install -r`).
+2. Start **AC Recomp** → **Import game data** → pick your legally owned **GOG Assassin's Creed:
+   Director's Cut 1.02** folder **or** a ZIP of it (~6.5 GB).
+3. Tap **Play**. Boot #1 compiles encountered functions on-device into the persistent JIT cache
+   (live progress shown on screen); Boot #2+ loads straight from cache in seconds.
+
+| | **Lazy JIT Edition** (`--lazy`) | **Expert AOT Edition** (`<game dir>`) |
+| :--- | :--- | :--- |
+| **APK Size** | **~4 MB** (100% clean-room, zero game bytes) | ~153 MB (contains statically lifted ARM64 code) |
+| **PC Build Required?** | **No** (ready on GitHub Releases, or `./build.sh --lazy` without game files) | Yes (Docker build with ≥ 32 GB RAM & your GOG copy) |
+| **How Game Code Runs** | On-device **Cranelift ARM64 JIT** + **persistent disk cache** (`acjit-v1`) | All 151,315 EXE + 876 Bink functions precompiled by Clang |
+| **Vulkan / Audio / Controls** | Identical (DXVK-Native D3D9, DirectSound 8 + AAudio, XInput + Touch) | Identical |
 
 ## Screenshots
 
@@ -65,11 +94,16 @@ completion. Devices with Mali GPUs have DXVK workarounds in place but are untest
 ```sh
 git clone https://github.com/zwaetschge/assassins-creed-android.git
 cd assassins-creed-android
+
+# Clean-room Lazy JIT APK (~4 MB, zero game files needed at build time):
+./build.sh --lazy
+
+# OR Expert AOT APK (~153 MB, full static Clang recompile from your GOG copy):
 ./build.sh "/path/to/Assassins Creed"        # extracted GOG game folder
 #  or: ./build.sh "/path/to/AssassinsCreed.zip"
 ```
 
-Result: `out/AssassinsCreed-Android-<version>.apk` (~153 MB).
+Result: `out/AssassinsCreed-Android-<version>-lazy.apk` (~4 MB) or `out/AssassinsCreed-Android-<version>.apk` (~153 MB).
 
 What `build.sh` does (in Docker; details in `tools/build_all.sh`):
 

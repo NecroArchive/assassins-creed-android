@@ -3,6 +3,12 @@
      "|"-separated strings are the choices of one setting, in the order the code expects. -->
 <resources>
     <string name="app_subtitle">"Assassin\'s Creed (PC) · Android · static recompilation"</string>
+    <string name="app_subtitle_lazy">"Assassin\'s Creed (PC) · Android · Lazy JIT"</string>
+    <string name="btn_clear_jit">"CLEAR JIT CACHE"</string>
+    <string name="btn_clear_jit_size">"CLEAR JIT CACHE (%1$s)"</string>
+    <string name="btn_copy_log">"COPY LOG (100 LINES)"</string>
+    <string name="jit_cleared">"JIT cache cleared (%1$d file(s) removed)."</string>
+    <string name="log_copied">"Last 100 log lines copied to clipboard."</string>
     <string name="version">"Version %1$s"</string>
     <string name="status_ready">"Game data ready"</string>
     <string name="status_none">"No game data"</string>
