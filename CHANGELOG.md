@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2-lazy — 2026-12-05
+- **Major Lazy JIT ARM64 CPU Performance Pass (`jit/src/`, `acjit-v4` cache)**:
+  - Synced the full `acjit-v4` optimization pass from AC2 into AC1:
+    - **Dead-at-RET EFLAGS elimination (`jit/src/lower.rs`)**: empirically verified across `AssassinsCreed_Dx9.exe` + `binkw32.dll` (0 post-`CALL` arithmetic flag reads); marks arithmetic EFLAGS dead at `RET` (keeping external tail jumps conservatively flag-preserving), eliminating EFLAGS pack/unpack overhead in ~99% of prologues/epilogues and dead `PF`/`popcnt`/`AF`/`OF`/`CF`/`SF`/`ZF` calculations.
+    - **Direct `LastCmp` flag fusion**: fuses `CMP`/`SUB`/`TEST`/`AND`/`OR`/`XOR`/`UCOMI*`/`FCOMI*` directly into native ARM64 `cmp/fcmp + b.cc/csel/cset` sequences.
+    - **Register-resident NEON XMM & native SSE/SSE2 lowering (`jit/src/lower_fp.rs`)**: keeps 128-bit XMM registers in ARM64 NEON registers across basic blocks and lowers `MIN/MAXPS/PD`, `RCPPS`/`RSQRTPS`, `CMPPS`/`CMPSS`, `PUNPCK*`, `PSHUFLW`/`PSHUFHW`, `PMOVMSKB`/`MOVMSKPS/PD`, `PMULLW`, `PMIN/PMAX`, saturated add/sub, `PSLLDQ`/`PSRLDQ`, `PEXTRW`/`PINSRW`, and immediate SIMD shifts natively to NEON.
+    - **Inline x87 sliding-window IR (`jit/src/lower_fp.rs`, `jit/src/x87.rs`)**: lowers hot x87 FPU ops directly in Cranelift IR with a cold `ac_jit_fp_recenter` boundary helper, plus hoisted `MainTableSlots` base and write-only GPR/XMM call flushes.
+  - Verified with **151,315 / 151,315** functions in the full `AssassinsCreed_Dx9.exe` catalog compiling cleanly to AArch64 (`0` errors).
+  - Enabled `has_sse3`/`has_ssse3`/`has_sse42` on the x86-64 debug host ISA.
+
 ## 0.5.1-lazy — 2026-12-05
 - **Synchronous D3D9 occlusion queries enabled by default (`gfx/d3d9/d3d9_bridge.cpp`, fixes #3, #4)**:
   - `AC_SYNC_QUERY` now defaults to **on** (`AC_SYNC_QUERY=0` restores the legacy async stale-cache
