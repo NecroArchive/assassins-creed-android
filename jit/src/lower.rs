@@ -428,6 +428,7 @@ pub(crate) struct Lowerer<'a, 'b> {
     usage: FunctionUsage,
     helper_gvs: [Option<GlobalValue>; HELPER_COUNT],
     pub(crate) sig_call_guest: cranelift_codegen::ir::SigRef,
+    pub(crate) sig_jit_fn: cranelift_codegen::ir::SigRef,
     pub(crate) sig_div32: cranelift_codegen::ir::SigRef,
     pub(crate) sig_mul_ext: cranelift_codegen::ir::SigRef,
     pub(crate) sig_rep: cranelift_codegen::ir::SigRef,
@@ -1879,24 +1880,78 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             Mnemonic::Call => {
                 let ret_v = self.b.ins().iconst(types::I32, next_pc as i64);
-                let target_v = if matches!(ins.op0_kind(), OpKind::NearBranch32 | OpKind::NearBranch16) {
-                    let t = ins.near_branch_target() as u32;
-                    // Special PIC idiom: `call $+5` simply pushes `next_pc` and falls through!
-                    if t == next_pc {
-                        self.push32(ret_v);
-                        return Ok(false);
-                    }
-                    self.b.ins().iconst(types::I32, t as i64)
-                } else {
-                    self.read_op32(ins, 0)
-                };
+                let (direct_target, target_v) =
+                    if matches!(ins.op0_kind(), OpKind::NearBranch32 | OpKind::NearBranch16) {
+                        let t = ins.near_branch_target() as u32;
+                        // Special PIC idiom: `call $+5` simply pushes `next_pc` and falls through!
+                        if t == next_pc {
+                            self.push32(ret_v);
+                            return Ok(false);
+                        }
+                        (Some(t), self.b.ins().iconst(types::I32, t as i64))
+                    } else {
+                        (None, self.read_op32(ins, 0))
+                    };
                 self.push32(ret_v);
                 self.flush_all_touched_to_cpu();
+
+                // Inline probe-0 fast path into `main_table.slots` (eliminates Rust `ac_jit_call`
+                // trampoline, OnceLock, run_loop, and shared indirect-branch predictor contention
+                // on ~98% of calls; misses/imports/EH/tail-calls fall back to `ac_jit_call`).
+                let tbl_gv = self.helper_gv(HelperId::MainTableSlots);
+                let tbl_base = self.b.ins().symbol_value(types::I64, tbl_gv);
+                let slot_ptr = if let Some(t) = direct_target {
+                    let idx = ((t.wrapping_mul(0x9E37_79B1)) >> 14) as usize & crate::arena::CACHE_MASK;
+                    let off_v = self.b.ins().iconst(types::I64, (idx * 16) as i64);
+                    self.b.ins().iadd(tbl_base, off_v)
+                } else {
+                    let h = self.b.ins().imul_imm(target_v, 0x9E37_79B1u32 as i64);
+                    let h = self.b.ins().ushr_imm(h, 14);
+                    let h = self.b.ins().band_imm(h, crate::arena::CACHE_MASK as i64);
+                    let h64 = self.b.ins().uextend(types::I64, h);
+                    let off = self.b.ins().ishl_imm(h64, 4);
+                    self.b.ins().iadd(tbl_base, off)
+                };
+
+                let slot_va = self.b.ins().load(types::I32, mf_trusted(), slot_ptr, 0);
+                let va_ok = self.b.ins().icmp(IntCC::Equal, slot_va, target_v);
+                let check_fn_blk = self.b.create_block();
+                let fast_call_blk = self.b.create_block();
+                let slow_blk = self.b.create_block();
+                let slow_va = self.b.append_block_param(slow_blk, types::I32);
+                let done_blk = self.b.create_block();
+
+                let ba_target = [cranelift_codegen::ir::BlockArg::Value(target_v)];
+                self.b.ins().brif(va_ok, check_fn_blk, &[], slow_blk, &ba_target);
+
+                self.b.switch_to_block(check_fn_blk);
+                self.b.seal_block(check_fn_blk);
+                let fn_ptr = self.b.ins().load(types::I64, mf_trusted(), slot_ptr, 8);
+                self.b.ins().brif(fn_ptr, fast_call_blk, &[], slow_blk, &ba_target);
+
+                self.b.switch_to_block(fast_call_blk);
+                self.b.seal_block(fast_call_blk);
+                self.b.ins().store(mf_trusted(), target_v, self.cpu, OFF_CUR_FUNC);
+                let call_inst = self
+                    .b
+                    .ins()
+                    .call_indirect(self.sig_jit_fn, fn_ptr, &[self.cpu, self.mem_base]);
+                let actual_ret = self.b.inst_results(call_inst)[0];
+                let ret_ok = self.b.ins().icmp(IntCC::Equal, actual_ret, ret_v);
+                let ba_actual = [cranelift_codegen::ir::BlockArg::Value(actual_ret)];
+                self.b.ins().brif(ret_ok, done_blk, &[], slow_blk, &ba_actual);
+
+                self.b.switch_to_block(slow_blk);
+                self.b.seal_block(slow_blk);
                 let gv = self.helper_gv(HelperId::CallGuest);
                 let fptr = self.b.ins().symbol_value(types::I64, gv);
                 self.b
                     .ins()
-                    .call_indirect(self.sig_call_guest, fptr, &[self.cpu, self.mem_base, target_v, ret_v]);
+                    .call_indirect(self.sig_call_guest, fptr, &[self.cpu, self.mem_base, slow_va, ret_v]);
+                self.b.ins().jump(done_blk, &[]);
+
+                self.b.switch_to_block(done_blk);
+                self.b.seal_block(done_blk);
                 self.reload_all_touched_from_cpu();
                 Ok(false)
             }
@@ -1914,7 +1969,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.b.ins().return_(&[ret_va]);
                 Ok(true)
             }
-            Mnemonic::Int3 | Mnemonic::Ud2 => {
+            Mnemonic::Int3 => {
+                // Non-fatal debug break / assert(false) in release binaries: treat as NOP.
+                Ok(false)
+            }
+            Mnemonic::Ud2 => {
                 let pcv = self.b.ins().iconst(types::I32, pc as i64);
                 let mid = self.b.ins().iconst(types::I32, m as u32 as i64);
                 let gv = self.helper_gv(HelperId::Unimpl);
@@ -2372,6 +2431,7 @@ pub fn compile_function_for_isa(
         };
 
         let sig_call_guest = mk_sig(&mut b, &[types::I64, types::I64, types::I32, types::I32], None);
+        let sig_jit_fn = mk_sig(&mut b, &[types::I64, types::I64], Some(types::I32));
         let sig_div32 = mk_sig(&mut b, &[types::I64, types::I32, types::I32, types::I32], None);
         let sig_mul_ext = mk_sig(&mut b, &[types::I64, types::I32, types::I32, types::I32], Some(types::I32));
         let sig_rep = mk_sig(&mut b, &[types::I64, types::I64, types::I32, types::I32, types::I32], None);
@@ -2406,6 +2466,7 @@ pub fn compile_function_for_isa(
             usage,
             helper_gvs: [None; HELPER_COUNT],
             sig_call_guest,
+            sig_jit_fn,
             sig_div32,
             sig_mul_ext,
             sig_rep,

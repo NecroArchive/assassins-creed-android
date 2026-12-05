@@ -24,9 +24,10 @@ pub enum HelperId {
     SseOp = 11,
     YieldCheck = 12,
     Unimpl = 13,
+    MainTableSlots = 14,
 }
 
-pub const HELPER_COUNT: usize = 14;
+pub const HELPER_COUNT: usize = 15;
 
 pub fn helper_address(id: u16) -> Option<u64> {
     let ptr: usize = match id {
@@ -44,6 +45,7 @@ pub fn helper_address(id: u16) -> Option<u64> {
         11 => ac_jit_sse_op as *const () as usize,
         12 => ac_jit_yield_check as *const () as usize,
         13 => ac_jit_unimpl as *const () as usize,
+        14 => return Some(crate::main_table_slots_addr()),
         _ => return None,
     };
     Some(ptr as u64)

@@ -9,7 +9,7 @@ use crate::mmx::*;
 use crate::x87::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types;
-use cranelift_codegen::ir::{InstBuilder, Value};
+use cranelift_codegen::ir::{ConstantData, InstBuilder, Value};
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
 #[inline]
@@ -825,6 +825,135 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.write_xmm_f32(d, r);
                 return Ok(true);
             }
+            Mnemonic::Shufps => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let a = self.read_xmm_vec(d, types::I8X16);
+                let b = self.read_op_vec(ins, 1, types::I8X16);
+                let imm8 = ins.immediate8();
+                let mut mask = [0u8; 16];
+                let lanes = [
+                    (imm8 & 3) * 4,
+                    ((imm8 >> 2) & 3) * 4,
+                    16 + ((imm8 >> 4) & 3) * 4,
+                    16 + ((imm8 >> 6) & 3) * 4,
+                ];
+                for (i, &base) in lanes.iter().enumerate() {
+                    mask[i * 4] = base;
+                    mask[i * 4 + 1] = base + 1;
+                    mask[i * 4 + 2] = base + 2;
+                    mask[i * 4 + 3] = base + 3;
+                }
+                let imm = self.b.func.dfg.immediates.push(ConstantData::from(mask.as_slice()));
+                let r = self.b.ins().shuffle(a, b, imm);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
+            Mnemonic::Shufpd => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let a = self.read_xmm_vec(d, types::I8X16);
+                let b = self.read_op_vec(ins, 1, types::I8X16);
+                let imm8 = ins.immediate8();
+                let mut mask = [0u8; 16];
+                let b0 = (imm8 & 1) * 8;
+                let b1 = 16 + ((imm8 >> 1) & 1) * 8;
+                for j in 0..8 {
+                    mask[j] = b0 + j as u8;
+                    mask[8 + j] = b1 + j as u8;
+                }
+                let imm = self.b.func.dfg.immediates.push(ConstantData::from(mask.as_slice()));
+                let r = self.b.ins().shuffle(a, b, imm);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
+            Mnemonic::Pshufd => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let s = self.read_op_vec(ins, 1, types::I8X16);
+                let imm8 = ins.immediate8();
+                let mut mask = [0u8; 16];
+                for i in 0..4 {
+                    let base = ((imm8 >> (i * 2)) & 3) * 4;
+                    mask[i * 4] = base;
+                    mask[i * 4 + 1] = base + 1;
+                    mask[i * 4 + 2] = base + 2;
+                    mask[i * 4 + 3] = base + 3;
+                }
+                let imm = self.b.func.dfg.immediates.push(ConstantData::from(mask.as_slice()));
+                let r = self.b.ins().shuffle(s, s, imm);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
+            Mnemonic::Punpckldq | Mnemonic::Unpcklps => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let a = self.read_xmm_vec(d, types::I8X16);
+                let b = self.read_op_vec(ins, 1, types::I8X16);
+                let mask: [u8; 16] = [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23];
+                let imm = self.b.func.dfg.immediates.push(ConstantData::from(mask.as_slice()));
+                let r = self.b.ins().shuffle(a, b, imm);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
+            Mnemonic::Punpckhdq | Mnemonic::Unpckhps => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let a = self.read_xmm_vec(d, types::I8X16);
+                let b = self.read_op_vec(ins, 1, types::I8X16);
+                let mask: [u8; 16] = [8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31];
+                let imm = self.b.func.dfg.immediates.push(ConstantData::from(mask.as_slice()));
+                let r = self.b.ins().shuffle(a, b, imm);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
+            Mnemonic::Cvtps2pd => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                // Read only 8 bytes when source is memory (m64) so page-boundary reads never fault.
+                let (f0, f1) = if ins.op1_kind() == OpKind::Memory {
+                    let ptr = self.mem_host_ptr(ins);
+                    (
+                        self.b.ins().load(types::F32, mf_xmm(), ptr, 0),
+                        self.b.ins().load(types::F32, mf_xmm(), ptr, 4),
+                    )
+                } else {
+                    let s = xmm_index(ins.op1_register()).unwrap();
+                    (
+                        self.b.ins().load(types::F32, mf_trusted(), self.cpu, Self::xmm_off(s)),
+                        self.b.ins().load(types::F32, mf_trusted(), self.cpu, Self::xmm_off(s) + 4),
+                    )
+                };
+                let d0 = self.b.ins().fpromote(types::F64, f0);
+                let d1 = self.b.ins().fpromote(types::F64, f1);
+                self.b.ins().store(mf_trusted(), d0, self.cpu, Self::xmm_off(d));
+                self.b.ins().store(mf_trusted(), d1, self.cpu, Self::xmm_off(d) + 8);
+                return Ok(true);
+            }
+            Mnemonic::Cvtpd2ps => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let (d0, d1) = if ins.op1_kind() == OpKind::Memory {
+                    let ptr = self.mem_host_ptr(ins);
+                    (
+                        self.b.ins().load(types::F64, mf_xmm(), ptr, 0),
+                        self.b.ins().load(types::F64, mf_xmm(), ptr, 8),
+                    )
+                } else {
+                    let s = xmm_index(ins.op1_register()).unwrap();
+                    (
+                        self.b.ins().load(types::F64, mf_trusted(), self.cpu, Self::xmm_off(s)),
+                        self.b.ins().load(types::F64, mf_trusted(), self.cpu, Self::xmm_off(s) + 8),
+                    )
+                };
+                let f0 = self.b.ins().fdemote(types::F32, d0);
+                let f1 = self.b.ins().fdemote(types::F32, d1);
+                let z = self.b.ins().iconst(types::I64, 0);
+                self.b.ins().store(mf_trusted(), f0, self.cpu, Self::xmm_off(d));
+                self.b.ins().store(mf_trusted(), f1, self.cpu, Self::xmm_off(d) + 4);
+                self.b.ins().store(mf_trusted(), z, self.cpu, Self::xmm_off(d) + 8);
+                return Ok(true);
+            }
+            Mnemonic::Cvtdq2ps => {
+                let d = xmm_index(ins.op0_register()).unwrap();
+                let v = self.read_op_vec(ins, 1, types::I32X4);
+                let r = self.b.ins().fcvt_from_sint(types::F32X4, v);
+                self.write_xmm_vec(d, r);
+                return Ok(true);
+            }
             Mnemonic::Cvttss2si | Mnemonic::Cvtss2si => {
                 let v = self.read_op_f32(ins, 1);
                 let rv = if m == Mnemonic::Cvtss2si {
@@ -1099,6 +1228,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             Mnemonic::Maxpd => SSE_MAXPD,
             Mnemonic::Fxsave => SSE_FXSAVE,
             Mnemonic::Fxrstor => SSE_FXRSTOR,
+            Mnemonic::Haddps => SSE_HADDPS,
+            Mnemonic::Haddpd => SSE_HADDPD,
+            Mnemonic::Hsubps => SSE_HSUBPS,
+            Mnemonic::Hsubpd => SSE_HSUBPD,
             _ => return Ok(false),
         };
 
