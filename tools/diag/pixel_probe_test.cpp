@@ -137,6 +137,58 @@ int main() {
         d->SetPixelShader(nullptr);
         tex->Release();
         ps->Release();
+        // A single pixel outside the grid, a visible triangle, a masked draw,
+        // then a black overwrite. Compare the complete RGB plane at each step.
+        assert(SUCCEEDED(d->Clear(0,nullptr,D3DCLEAR_TARGET,0,1,0)));
+        d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE);
+        d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
+        d->SetRenderState(D3DRS_ZENABLE,FALSE);
+        struct Vertex { float x,y,z,w; DWORD color; };
+        Vertex tri[]={{10,10,.5f,1,~0u},{300,10,.5f,1,~0u},{10,300,.5f,1,~0u}};
+        RECT rect{21,21,22,22};
+        d->SetScissorRect(&rect);
+        Probe test;
+        FILE* file=std::fopen("probe.request","w");
+        assert(file);
+        std::fprintf(file,"100 0 1 0");
+        std::fclose(file);
+        test.arm(6,"probe.request");
+        logLines.clear();
+        for (unsigned i=0;i<4;++i) {
+            d->SetRenderState(D3DRS_SCISSORTESTENABLE,i==0);
+            d->SetRenderState(D3DRS_COLORWRITEENABLE,i==2 ? 8 : 15);
+            if (i==2) for (auto& v:tri) v.color=0;
+            uint32_t args[]={0,D3DPT_TRIANGLELIST,1};
+            test.before(d,83,args);
+            assert(SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,tri,sizeof(Vertex))));
+            if (!i) {
+                D3DSURFACE_DESC desc{};
+                bb.p->GetDesc(&desc);
+                Stats grid{};
+                assert(sample(d,bb.p,desc,grid)==S_OK && grid.hi==0);
+            }
+        }
+        test.capture(d,"final",true);
+        assert(logLines.find("draws=1..1 mask=f changed=1 erased=0 nonblack=1")!=std::string::npos);
+        assert(logLines.find("draws=2..2 mask=f changed=42194")!=std::string::npos);
+        assert(logLines.find("draws=3..3 mask=8 changed=0")!=std::string::npos);
+        assert(logLines.find("draws=4..4 mask=f changed=42195 erased=42195 nonblack=0")!=std::string::npos);
+        // More than twelve draws: the remaining draws get a single range.
+        logLines.clear();
+        Chain tail;
+        tail.frame=12;
+        tail.delta.pass=1;
+        tail.delta.skip=2;
+        for (unsigned i=0;i<17;++i) {
+            for (auto& v:tri) v.color=i==16 ? 0 : ~0u;
+            uint32_t args[]={0,D3DPT_TRIANGLELIST,1};
+            tail.before(d,83,args);
+            assert(SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,tri,sizeof(Vertex))));
+        }
+        tail.finish(d,bb.p);
+        assert(logLines.find("baseline=2 pixels=230400 nonblack=42195")!=std::string::npos);
+        assert(logLines.find("draws=14..14 mask=f changed=0")!=std::string::npos);
+        assert(logLines.find("draws=15..17 mask=ffffffff changed=42195 erased=42195 nonblack=0")!=std::string::npos);
         assert(SUCCEEDED(d->EndScene()));
         assert(SUCCEEDED(d->Present(nullptr,nullptr,nullptr,nullptr)));
     }

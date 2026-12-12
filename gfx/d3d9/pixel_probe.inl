@@ -35,6 +35,7 @@ static HRESULT sample(IDirect3DDevice9* d, IDirect3DSurface9* src,
     return sys.p->UnlockRect();
 }
 
+#include "color_delta.inl"
 #include "color_chain.inl"
 
 struct Probe {
@@ -46,17 +47,21 @@ struct Probe {
         if ((attempts >= 6 && lab >= 3) || next % 6) return;
         FILE* f = std::fopen(path,"r");
         if (!f) return;
-        unsigned request = 0, first = 0;
-        int n = std::fscanf(f,"%u %u",&request,&first);
+        unsigned request = 0, first = 0, pass = 0, skip = 0;
+        int n = std::fscanf(f,"%u %u %u %u",&request,&first,&pass,&skip);
         std::fclose(f);
-        if (n != 2 || request <= id) return;
+        if (n < 2 || request <= id) return;
         bool room = request >= 100;
         if (room ? lab >= 3 : attempts >= 6) return;
         unsigned count = attempts + !room, reserved = lab + room;
         *this = Probe{};
         attempts = count;
         lab = reserved;
-        if (!first) chain.frame = next;
+        if (!first) {
+            chain.frame = next;
+            chain.delta.pass = pass;
+            chain.delta.skip = skip;
+        }
         id = request;
         frame = next;
         start = first;

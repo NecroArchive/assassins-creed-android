@@ -21,6 +21,7 @@ static int fetchMask(const uint32_t* code, unsigned words) {
 }
 
 struct Chain {
+    ColorDelta delta;
     struct Target {
         IDirect3DSurface9* surface = nullptr;
         D3DSURFACE_DESC desc{};
@@ -104,6 +105,8 @@ struct Chain {
     void flush(IDirect3DDevice9* d) {
         if (!first) return;
         auto& t = targets[out];
+        if (pass==delta.pass && delta.count)
+            delta.snapshot(d,t.surface,t.desc,frame,draw);
         ++t.version;
         if (pass <= 120) {
             acBridgeLog(4,"ACCHAIN","ACCHAIN f=%u p=%u out=%u.%u %ux%u fmt=%u usage=%x draws=%u..%u bulk=%u prims=%llu rgbWrites=%u unknownPS=%u",
@@ -151,7 +154,8 @@ struct Chain {
             ++pass;
         }
         DWORD writes = 0;
-        if (SUCCEEDED(d->GetRenderState(D3DRS_COLORWRITEENABLE,&writes)) && (writes & 7)) ++colorWrites;
+        if (FAILED(d->GetRenderState(D3DRS_COLORWRITEENABLE,&writes))) writes=~0u;
+        else if (writes & 7) ++colorWrites;
         if (next.mask < 0) ++unknown;
         if (pass <= 120) {
             for (unsigned i = 0; i < 16; i++) {
@@ -164,6 +168,11 @@ struct Chain {
                 measureTarget(d,id,"src");
             }
         }
+        if (pass==delta.pass && draw+1-first>=delta.skip && delta.count<=12) {
+            auto& t=targets[out];
+            delta.snapshot(d,t.surface,t.desc,frame,draw);
+        }
+        delta.lastMask=writes;
         ++draw;
         primitives += n;
         if (n > 2) ++bulk;
