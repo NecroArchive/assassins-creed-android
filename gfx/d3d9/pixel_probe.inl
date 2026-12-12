@@ -59,8 +59,10 @@ struct Probe {
         lab = reserved;
         if (!first) chain.frame = next;
         if (!first && pass && pass <= 120) {
-            chain.cover.pass = pass;
-            armed = &chain.cover;
+            trace = Coverage{};
+            trace.frame = next;
+            // A nonzero selector observes every pass in this one frame.
+            armed = &trace;
         }
         id = request;
         frame = next;

@@ -21,7 +21,7 @@ static int fetchMask(const uint32_t* code, unsigned words) {
 }
 
 struct Chain {
-    Coverage cover;
+
     struct Target {
         IDirect3DSurface9* surface = nullptr;
         D3DSURFACE_DESC desc{};
@@ -104,7 +104,6 @@ struct Chain {
 
     void flush(IDirect3DDevice9* d) {
         if (!first) return;
-        cover.stop();
         auto& t = targets[out];
         ++t.version;
         if (pass <= 120) {
@@ -153,7 +152,8 @@ struct Chain {
             ++pass;
         }
         DWORD writes = 0;
-        if (SUCCEEDED(d->GetRenderState(D3DRS_COLORWRITEENABLE,&writes)) && (writes & 7)) ++colorWrites;
+        bool known=SUCCEEDED(d->GetRenderState(D3DRS_COLORWRITEENABLE,&writes));
+        if (known && (writes & 7)) ++colorWrites;
         if (next.mask < 0) ++unknown;
         if (pass <= 120) {
             for (unsigned i = 0; i < 16; i++) {
@@ -166,7 +166,7 @@ struct Chain {
                 measureTarget(d,id,"src");
             }
         }
-        if (cover.pass == pass) cover.draw(d,frame,draw+1,guestQueries != 0);
+        if (armed) armed->draw(pass,draw+1,known,writes);
         ++draw;
         primitives += n;
         if (n > 2) ++bulk;
@@ -176,14 +176,11 @@ struct Chain {
         flush(d);
         measureTarget(d,target(back),"final",true);
         acBridgeLog(4,"ACCHAIN","ACCHAIN f=%u passes=%u draws=%u overflow=%u",frame,pass,draw,dropped);
-        if (cover.pass) cover.report(frame);
         release();
     }
 
     void release() {
-        if (armed == &cover) armed = nullptr;
-        cover.stop();
-        if (cover.probe) cover.probe->Release();
+        armed=nullptr;
         for (unsigned i=1; i<=used; ++i) targets[i].surface->Release();
         if (bound) bound->Release();
         *this = Chain{};

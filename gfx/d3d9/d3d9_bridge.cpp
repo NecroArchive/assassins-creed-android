@@ -366,6 +366,8 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
             if(entry->children)return 0;
             throw std::runtime_error("D3D9 COM Release without owned reference");
         }
+        if(kind==12 && entry->references==1 && acpixel::enabled())
+            acpixel::guestIssue(static_cast<IDirect3DQuery9*>(object),0,E_FAIL);
         auto nativeReferences=object->Release();uint32_t references=--entry->references;
         if(!references){
             if(entry->children)return uint32_t(nativeReferences);

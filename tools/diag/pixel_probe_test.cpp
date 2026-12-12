@@ -137,7 +137,7 @@ int main() {
         d->SetPixelShader(nullptr);
         tex->Release();
         ps->Release();
-        // Same triangle, only depth or stencil rejects it. No guest query may overlap.
+        // Same triangle, only depth or stencil rejects it. Observe only the original query.
         Surface depth;
         assert(SUCCEEDED(d->CreateDepthStencilSurface(640,360,D3DFMT_D24S8,D3DMULTISAMPLE_NONE,0,FALSE,&depth.p,nullptr)));
         assert(SUCCEEDED(d->SetDepthStencilSurface(depth.p)));
@@ -157,26 +157,50 @@ int main() {
             test.arm(6,"probe.request");
             logLines.clear();
             uint32_t draw[] = {0,D3DPT_TRIANGLELIST,1};
+
+            IDirect3DQuery9* query=nullptr;
+            assert(d->CreateQuery(D3DQUERYTYPE_OCCLUSION,&query)==S_OK);
+            d->SetRenderState(D3DRS_COLORWRITEENABLE,mode==3 ? 0 : 15);
+            assert(query->Issue(D3DISSUE_BEGIN)==S_OK);
+            guestIssue(query,D3DISSUE_BEGIN,S_OK);
             test.before(d,83,draw);
-            if (mode==3) {
-                guestIssue(D3DISSUE_BEGIN);
-                guestIssue(D3DISSUE_END);
-                DWORD zero=0, hit=42;
-                guestResult(S_OK,&zero,4);
-                guestResult(S_OK,&hit,4);
-                guestResult(S_FALSE,&hit,4);
-            }
             assert(SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,tri,sizeof(Vertex))));
+            assert(query->Issue(D3DISSUE_END)==S_OK);
+            guestIssue(query,D3DISSUE_END,S_OK);
             test.capture(d,"final",true);
-            if (mode==3) {
-                assert(logLines.find("valid=0 samples=")!=std::string::npos);
-                assert(logLines.find("overlap=1 guestBegin=1 end=1 zero=1 hit=1 pending=1")!=std::string::npos);
-            } else {
-                assert(logLines.find("valid=1 samples=")!=std::string::npos);
-                assert((logLines.find("samples=0 ")!=std::string::npos)==(mode!=0));
-            }
-            assert(!armed);
+            guestResult(query,S_FALSE,nullptr,0);
+            assert(logLines.find("ACINTERVAL")==std::string::npos);
+            DWORD result=0;
+            HRESULT hr=query->GetData(&result,4,0);
+            printf("EXPERIMENT mode=%u hr=%08x samples=%u\n",mode,unsigned(hr),unsigned(result));
+            assert(hr==S_OK && ((result>0)==(mode==0 || mode==3)));
+            const DWORD original=result;
+            guestResult(query,hr,&result,4);
+            assert(result==original);
+            std::string expected="ACINTERVAL f=6 p=1 generation=1 draws=1..1 rgb=";
+            expected+=mode==3 ? "0" : "1";
+            expected+=" samples="+std::to_string(result);
+            assert(logLines.find(expected)!=std::string::npos);
+            auto size=logLines.size();
+            guestResult(query,hr,&result,4);
+            assert(logLines.size()==size);
+            query->Release();
         }
+        // Same identity reused before a pending result, and a pass crossing.
+        trace=Coverage{};
+        armed=&trace;
+        DWORD count=99;
+        logLines.clear();
+        for (int i=0;i<3;i++) {
+            guestIssue(&count,D3DISSUE_BEGIN,S_OK);
+            trace.draw(9,10+i,true,15);
+            if (i==1) trace.draw(10,12,true,15);
+            guestIssue(&count,D3DISSUE_END,S_OK);
+            guestResult(&count,i==0 ? S_FALSE : S_OK,&count,4);
+            if (i<2) assert(logLines.empty());
+        }
+        assert(logLines.find("generation=3 draws=12..12 rgb=1 samples=99")!=std::string::npos);
+        armed=nullptr;
         assert(SUCCEEDED(d->EndScene()));
         assert(SUCCEEDED(d->Present(nullptr,nullptr,nullptr,nullptr)));
     }
