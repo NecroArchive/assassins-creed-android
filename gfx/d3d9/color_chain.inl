@@ -21,6 +21,7 @@ static int fetchMask(const uint32_t* code, unsigned words) {
 }
 
 struct Chain {
+    Coverage cover;
     struct Target {
         IDirect3DSurface9* surface = nullptr;
         D3DSURFACE_DESC desc{};
@@ -103,6 +104,7 @@ struct Chain {
 
     void flush(IDirect3DDevice9* d) {
         if (!first) return;
+        cover.stop();
         auto& t = targets[out];
         ++t.version;
         if (pass <= 120) {
@@ -164,6 +166,7 @@ struct Chain {
                 measureTarget(d,id,"src");
             }
         }
+        if (cover.pass == pass) cover.draw(d,frame,draw+1,guestQueries != 0);
         ++draw;
         primitives += n;
         if (n > 2) ++bulk;
@@ -173,10 +176,14 @@ struct Chain {
         flush(d);
         measureTarget(d,target(back),"final",true);
         acBridgeLog(4,"ACCHAIN","ACCHAIN f=%u passes=%u draws=%u overflow=%u",frame,pass,draw,dropped);
+        if (cover.pass) cover.report(frame);
         release();
     }
 
     void release() {
+        if (armed == &cover) armed = nullptr;
+        cover.stop();
+        if (cover.probe) cover.probe->Release();
         for (unsigned i=1; i<=used; ++i) targets[i].surface->Release();
         if (bound) bound->Release();
         *this = Chain{};

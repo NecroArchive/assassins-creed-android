@@ -137,6 +137,46 @@ int main() {
         d->SetPixelShader(nullptr);
         tex->Release();
         ps->Release();
+        // Same triangle, only depth or stencil rejects it. No guest query may overlap.
+        Surface depth;
+        assert(SUCCEEDED(d->CreateDepthStencilSurface(640,360,D3DFMT_D24S8,D3DMULTISAMPLE_NONE,0,FALSE,&depth.p,nullptr)));
+        assert(SUCCEEDED(d->SetDepthStencilSurface(depth.p)));
+        struct Vertex { float x,y,z,w; DWORD color; };
+        Vertex tri[] = {{10,10,.5f,1,~0u},{300,10,.5f,1,~0u},{10,300,.5f,1,~0u}};
+        d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE);
+        d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
+        d->SetRenderState(D3DRS_ZENABLE,TRUE);
+        for (unsigned mode=0; mode<4; ++mode) {
+            assert(SUCCEEDED(d->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL,0,1,0)));
+            d->SetRenderState(D3DRS_ZFUNC,mode==1 ? D3DCMP_NEVER : D3DCMP_LESS);
+            d->SetRenderState(D3DRS_STENCILENABLE,mode==2);
+            d->SetRenderState(D3DRS_STENCILFUNC,D3DCMP_NEVER);
+            FILE* file = std::fopen("probe.request","w");
+            std::fprintf(file,"1 0 1"); std::fclose(file);
+            Probe test;
+            test.arm(6,"probe.request");
+            logLines.clear();
+            uint32_t draw[] = {0,D3DPT_TRIANGLELIST,1};
+            test.before(d,83,draw);
+            if (mode==3) {
+                guestIssue(D3DISSUE_BEGIN);
+                guestIssue(D3DISSUE_END);
+                DWORD zero=0, hit=42;
+                guestResult(S_OK,&zero,4);
+                guestResult(S_OK,&hit,4);
+                guestResult(S_FALSE,&hit,4);
+            }
+            assert(SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,tri,sizeof(Vertex))));
+            test.capture(d,"final",true);
+            if (mode==3) {
+                assert(logLines.find("valid=0 samples=")!=std::string::npos);
+                assert(logLines.find("overlap=1 guestBegin=1 end=1 zero=1 hit=1 pending=1")!=std::string::npos);
+            } else {
+                assert(logLines.find("valid=1 samples=")!=std::string::npos);
+                assert((logLines.find("samples=0 ")!=std::string::npos)==(mode!=0));
+            }
+            assert(!armed);
+        }
         assert(SUCCEEDED(d->EndScene()));
         assert(SUCCEEDED(d->Present(nullptr,nullptr,nullptr,nullptr)));
     }

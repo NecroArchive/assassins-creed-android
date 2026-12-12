@@ -256,3 +256,27 @@ No game resources are written. Readbacks can affect timing.
 Run sh tools/diag/test_pixel_probe.sh in the host-dev image after building
 the lazy host. It uses synthetic DXVK surfaces, a two-slot binding test and
 scripted draw counters.
+
+### AC1 #12 · optional coverage check (QA code 28)
+
+Code 27 on Odin showed black samples at the full-resolution input before
+post-processing in the tutorial and lab. RGB write masks alone cannot
+distinguish visible fragments from completely rejected draws.
+
+Use the same opt-in trace and trigger as code 27. A third number selects
+one ACCHAIN pass for an extra occlusion query, e.g. `1 0 7` in the visible
+city, `2 0 7` at the grey hint and `100 0 9` in the stable lab. Check
+that the chosen pass actually produces the sampled scene input. Pass IDs
+can change. Two-number requests retain the earlier pixel-only behavior.
+
+ACCOVER logs up to 16 state runs (depth surface dimensions and format,
+depth enable/write/function, stencil enable/function/reference/read mask/
+write mask/pass op, color mask, culling, alpha test and scissor enables).
+The summary reports whole-pass samples, including draws with RGB disabled.
+Only interpret samples when valid=1. Guest occlusion queries take priority.
+A conflict invalidates the sample. Results are polled once after readback.
+Guest counters span the triggered frame in the normal query mode. Zero and
+hit count completed four-byte reads, not distinct query objects.
+No off-screen rerender or render-state override. Run the synthetic DXVK
+test in tools/diag/test_pixel_probe.sh to compare passing, depth rejected,
+stencil rejected and interrupted probes. Hardware verification pending.

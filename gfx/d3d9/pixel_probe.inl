@@ -35,6 +35,7 @@ static HRESULT sample(IDirect3DDevice9* d, IDirect3DSurface9* src,
     return sys.p->UnlockRect();
 }
 
+#include "coverage.inl"
 #include "color_chain.inl"
 
 struct Probe {
@@ -46,10 +47,10 @@ struct Probe {
         if ((attempts >= 6 && lab >= 3) || next % 6) return;
         FILE* f = std::fopen(path,"r");
         if (!f) return;
-        unsigned request = 0, first = 0;
-        int n = std::fscanf(f,"%u %u",&request,&first);
+        unsigned request = 0, first = 0, pass = 0;
+        int n = std::fscanf(f,"%u %u %u",&request,&first,&pass);
         std::fclose(f);
-        if (n != 2 || request <= id) return;
+        if (n < 2 || request <= id) return;
         bool room = request >= 100;
         if (room ? lab >= 3 : attempts >= 6) return;
         unsigned count = attempts + !room, reserved = lab + room;
@@ -57,6 +58,10 @@ struct Probe {
         attempts = count;
         lab = reserved;
         if (!first) chain.frame = next;
+        if (!first && pass && pass <= 120) {
+            chain.cover.pass = pass;
+            armed = &chain.cover;
+        }
         id = request;
         frame = next;
         start = first;
@@ -108,8 +113,7 @@ void acPixelBefore(uint32_t kind, uint32_t method, const uint32_t* a, bool prese
     if (!path || !*path || (!present && (kind != 2 || (method != 34 && method != 35 && method != 37 && method != 43 &&
         method != 107 && (method < 81 || method > 84))))) return;
     static acpixel::Probe probe;
-    static std::mutex mu;
-    std::lock_guard<std::mutex> guard(mu);
+    std::lock_guard<std::mutex> guard(acpixel::probeMutex);
     if (probe.frame == frame) {
         if (!present) probe.before(nativeObject<IDirect3DDevice9>(a[0]),method,a);
         else {
