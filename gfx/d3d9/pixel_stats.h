@@ -4,7 +4,7 @@
 #include <cstring>
 
 namespace acpixel {
-enum class Layout { RGB8, RGB10, RGB16, Half, Float };
+enum class Layout { L8, RGB8, RGB10, RGB16, Half, Float };
 
 inline float half(uint16_t v) {
     unsigned exp = (v >> 10) & 31, frac = v & 1023;
@@ -32,7 +32,8 @@ inline Stats measure(const void* bits, unsigned pitch, Layout layout) {
         bool adjacent = false;
         for (unsigned x = 0; x < W; ++x) {
             float rgb[3];
-            if (layout == Layout::Float) std::memcpy(rgb, row + x * 16, 12);
+            if (layout == Layout::L8) rgb[0] = rgb[1] = rgb[2] = row[x] / 255.f;
+            else if (layout == Layout::Float) std::memcpy(rgb, row + x * 16, 12);
             else if (layout == Layout::Half || layout == Layout::RGB16) {
                 uint16_t v[3];
                 std::memcpy(v, row + x * 8, 6);

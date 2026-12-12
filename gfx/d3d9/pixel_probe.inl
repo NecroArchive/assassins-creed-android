@@ -2,6 +2,7 @@
 #include "pixel_stats.h"
 #include <cstdio>
 #include <mutex>
+#include <vector>
 
 namespace acpixel {
 struct Surface {
@@ -13,6 +14,7 @@ static HRESULT sample(IDirect3DDevice9* d, IDirect3DSurface9* src,
                       const D3DSURFACE_DESC& desc, Stats& stats) {
     Layout layout;
     switch (desc.Format) {
+    case D3DFMT_L8: layout = Layout::L8; break;
     case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8:
     case D3DFMT_A8B8G8R8: case D3DFMT_X8B8G8R8: layout = Layout::RGB8; break;
     case D3DFMT_A2R10G10B10: case D3DFMT_A2B10G10R10: layout = Layout::RGB10; break;
@@ -33,20 +35,28 @@ static HRESULT sample(IDirect3DDevice9* d, IDirect3DSurface9* src,
     return sys.p->UnlockRect();
 }
 
+#include "color_chain.inl"
+
 struct Probe {
+    Chain chain;
+    unsigned lab = 0;
     unsigned id = 0, attempts = 0, frame = 0, draw = 0, rt = 0, shader = 0;
-    unsigned last = 0, bulk = 0, copies = 0, geometry = 0, effects = 0, start = 0;
+    unsigned bulk = 0, copies = 0, start = 0;
     void arm(unsigned next, const char* path) {
-        if (attempts >= 6 || next % 6) return;
+        if ((attempts >= 6 && lab >= 3) || next % 6) return;
         FILE* f = std::fopen(path,"r");
         if (!f) return;
         unsigned request = 0, first = 0;
         int n = std::fscanf(f,"%u %u",&request,&first);
         std::fclose(f);
         if (n != 2 || request <= id) return;
-        unsigned count = attempts + 1;
+        bool room = request >= 100;
+        if (room ? lab >= 3 : attempts >= 6) return;
+        unsigned count = attempts + !room, reserved = lab + room;
         *this = Probe{};
         attempts = count;
+        lab = reserved;
+        if (!first) chain.frame = next;
         id = request;
         frame = next;
         start = first;
@@ -60,11 +70,9 @@ struct Probe {
                     d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&src.p);
         D3DSURFACE_DESC desc{};
         if (SUCCEEDED(hr)) hr = src.p->GetDesc(&desc);
-        if (!final && SUCCEEDED(hr) && !start) {
-            // Ignore small bloom intermediates and square shadow maps in auto mode.
-            if (desc.Width < 480 || desc.Width * 3 < desc.Height * 4) return;
-            if (bulk >= 32) { if (geometry >= 3) return; ++geometry; }
-            else { if (!geometry || effects >= 3) return; ++effects; }
+        if (final && this->chain.frame) {
+            this->chain.finish(d,src.p);
+            return;
         }
         ++copies;
         Stats s;
@@ -76,20 +84,19 @@ struct Probe {
     }
 
     void before(IDirect3DDevice9* d, unsigned m, const uint32_t* a) {
+        if (chain.frame) { chain.before(d,m,a); return; }
+        if (m == 34 || m == 35) return;
         if (m == 107) { ++shader; return; }
         bool bind = m == 37 && !a[1], clear = m == 43 && (a[3] & 1);
         bool drawing = m >= 81 && m <= 84;
         unsigned prim = drawing ? a[m == 81 ? 3 : m == 82 ? 6 : m == 83 ? 2 : 4] : 0;
         bool quad = drawing && prim && prim <= 2 && a[1] >= D3DPT_TRIANGLELIST;
         // Manual mode brackets a specific draw and its successors, including on small RTs.
-        bool boundary = start ? drawing && draw + 1 >= start :
-            draw != last && (bind || clear || (quad && (bulk >= 32 || geometry)));
-        if (boundary && copies < 6) {
-            capture(d,bind?"preRT":clear?"preClear":quad?"preTiny":"preDraw",false);
-            last = draw;
+        if (drawing && draw + 1 >= start && copies < 6) {
+            capture(d,quad?"preTiny":"preDraw",false);
             bulk = 0;
         }
-        if (bind || clear) { last = draw; bulk = 0; }
+        if (bind || clear) bulk = 0;
         if (bind) ++rt;
         if (drawing) { ++draw; if (prim > 2) ++bulk; }
     }
@@ -98,7 +105,7 @@ struct Probe {
 
 void acPixelBefore(uint32_t kind, uint32_t method, const uint32_t* a, bool present, unsigned frame) {
     static const char* path = std::getenv("AC_PIXEL_TRIGGER");
-    if (!path || !*path || (!present && (kind != 2 || (method != 37 && method != 43 &&
+    if (!path || !*path || (!present && (kind != 2 || (method != 34 && method != 35 && method != 37 && method != 43 &&
         method != 107 && (method < 81 || method > 84))))) return;
     static acpixel::Probe probe;
     static std::mutex mu;
@@ -113,7 +120,10 @@ void acPixelBefore(uint32_t kind, uint32_t method, const uint32_t* a, bool prese
                 if (SUCCEEDED(chain->GetDevice(&d))) {
                     probe.capture(d,"final",true,chain);
                     d->Release();
-                } else acBridgeLog(4,"D3DPIXEL","D3DPIXEL frame=%u GetDevice failed",frame);
+                } else {
+                    probe.chain.release();
+                    acBridgeLog(4,"D3DPIXEL","D3DPIXEL frame=%u GetDevice failed",frame);
+                }
             }
             probe.frame = 0;
         }

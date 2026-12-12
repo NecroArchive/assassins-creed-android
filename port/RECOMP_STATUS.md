@@ -214,35 +214,45 @@ and non-null depth bindings. These are guest requests, not GPU pixel counts.
 If large draws disappear, inspect scene submission and visibility. If they
 persist, compare intermediate target contents with the final composite.
 
-### AC1 #12 · opt-in pixel comparison (QA only)
+### AC1 #12 · opt-in color target tracing (QA code 27)
 
-Code 25 on Odin 3 showed sustained indexed draws in both the visible city
-and grey Present_Room. The new probe has only been tested on the host.
-Run `sh tools/diag/test_pixel_probe.sh` in the host-dev image after building
-the lazy host. It uses Xvfb and DXVK with synthetic HDR and backbuffer clears.
+Code 26 on Odin 3 produced 398 central edges in the visible city and zero
+in the grey lab backbuffer. The flat first target also occurred in the
+visible city. The lab samples at draws 987–992 covered downscaled surfaces.
+Neither observation identifies the main scene color input.
 
-Use the separate test profile. Set the MainActivity env extra to
-`AC_D3D_TRACE=3;AC_PIXEL_TRIGGER=<absolute path to a fresh app-readable QA file>`.
-While playing, atomically replace the file with two decimal integers, e.g.
-`1 0` in the visible city, `2 0` during grey hints, `3 0` on city return and
-`4 0` once the lab has settled. The file is polled every six Presents.
-Increasing IDs arm one frame each, at most six frames per process.
-Match D3DPIXEL frame to D3DSCENE and a nearby screenshot. Only statistics
-are logged. Synchronous GPU reads can perturb the measured frame's timing.
+With a fresh test profile, pass the MainActivity env extra
+`AC_D3D_TRACE=3;AC_PIXEL_TRIGGER=<absolute app-readable QA file>`.
+Atomically write a new pair of decimal integers to the file. A new,
+strictly increasing ID arms one frame, checked every six Presents.
+IDs 1–99 have a budget of six frames. IDs 100 and higher have an independent
+three-frame budget. No timer or tutorial event consumes these samples.
 
-Automatic mode samples RT0 before a switch, color clear or possible triangle
-composite (one or two primitives). It selects up to three wide targets after
-32 or more non-tiny draws and up to three subsequent lighter boundaries.
-These are candidates, not proof of fullscreen coverage or texture dependencies.
-The final sample always uses the presenting backbuffer before Present.
-draw counts preceding draw calls, rt and psBind count preceding RT0 and
-pixel shader binds within that frame. For example, to bracket draw 901
-on a repeatable frame, request `5 901` to sample before draws 901–906
-regardless of size. Compare only if draw order and RT bindings still match.
+1. Write `1 0` during visible 3D and `2 0` while hints are grey.
+2. After DataPC_Present_Room opens, wait for a steady draw count over three
+   D3DSCENE windows (previously 30270 per 30). Write `100 0` directly,
+   even if the earlier samples were skipped. Repeat with `101 0` to compare.
+3. Follow ACCHAIN from final backwards through out and sampler/src. Each
+   surface has a frame-local ID and a version after each write group.
+   op 34 is StretchRect, 35 ColorFill, 43 color clear. The output line
+   gives the inclusive draw range, primitive count, draws with more than
+   two primitives and RGB writes enabled (no proof of pixel coverage).
+   Look for the full-size surface sampled before the downsample pyramid.
+   Compare against its later use as an input alongside smaller levels.
+4. For a stable frame, write `102 N` with N the first 1-based draw to
+   bracket. D3DPIXEL logs RT0 before up to six consecutive draws, then
+   the presenting backbuffer. draw counts prior draws. Check hr, valid
+   and dimensions before interpreting the values.
 
-Check hr=0 and valid before interpreting edges (horizontal RGB change
-above 0.02 on a 64×36 grid), center (central half in each dimension),
-bad (nonfinite RGB), range and hash. A flat final image with structure
-in an earlier target narrows the search to composition or later operations.
-A flat first sample does not exclude an earlier loss or missed target.
-The probe cannot see the compositor after Present.
+The trace uses current device bindings and Shader Model 2/3 texture-fetch
+operands, not all bound textures. It tracks level zero of 2D render-target
+textures, RT0, clears and copies. Conditional shader paths, mip selection,
+fixed-function stages, other MRTs and fragment coverage remain unresolved.
+unknownPS counts draws with no decoded pixel shader. Groups are recorded
+before dispatch. Check D3DSCENE for errors. Output is limited to 120 groups,
+95 surfaces and 5 geometry, 5 other output, 6 source and one final readback.
+The same surface version is sampled once except for the final check.
+No game resources are written. Readbacks can affect timing.
+Run sh tools/diag/test_pixel_probe.sh in the host-dev image after building
+the lazy host. It uses synthetic DXVK surfaces, a two-slot binding test and
+scripted draw counters.
